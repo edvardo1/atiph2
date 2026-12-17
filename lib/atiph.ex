@@ -179,8 +179,6 @@ defmodule Atiph do
         end
       {:all, {:var, x}} ->
         {gamma} = ctx
-		IO.inspect x
-		IO.inspect {gamma}
         {_, value, type} = Enum.find(gamma, fn {y, _, _} -> x == y end)
         out = if value == :free_var do
           {x, [], nil}
@@ -318,8 +316,27 @@ defmodule Atiph do
 	result
   end
 
+  defp infer_freevar_type(value) do
+    case value do
+      {:nx, _, _, _, _} -> :array
+	  {:anon, _, _}  -> :function
+	  {:closure, _, _, _, _}  -> :function
+      value when is_number(value) -> :scalar
+      _ -> raise "what the is this #{value}"
+    end
+  end
+
   def callkern(gamma, blk, freevars, len_vars) do
+    gamma =
+      Enum.zip(gamma, freevars)
+      |> Enum.map(fn
+           {{name, :free_var, :unknown}, value} ->
+             {name, :free_var, infer_freevar_type(value)}
+           {entry, _value} ->
+             entry
+         end)
 	#blk = optimize(blk)
+
 	case blk do
 	  {:scan, arrarg, init, func} ->
 		env = Enum.zip(Enum.map(gamma, &elem(&1, 0)), freevars) |> Map.new
@@ -482,10 +499,10 @@ defmodule Atiph do
 		Enum.map(fn {x, :free_var, _type} -> {:free_var, x} end)
 		kernel_args = kernel_args ++ [{:arr_len}, {:result}]
 		literal_kernel_args = kernel_args |> Enum.map(
-		fn {:arr_len}     -> {:arr_len, [], nil}
-		  {:result}      -> {:result_array, [], nil}
-		  {:free_var, x} -> {x, [], nil}
-		end
+		  fn {:arr_len}     -> {:arr_len, [], nil}
+		    {:result}      -> {:result_array, [], nil}
+		    {:free_var, x} -> {x, [], nil}
+		  end
 		)
         kname_str = "GeneratedKernelName_#{:erlang.phash2({gamma, blk})}"
 		kname = String.to_atom(kname_str)
@@ -499,7 +516,6 @@ defmodule Atiph do
 			end
 		  end
         end
-		IO.inspect(Function.capture(mmod, kname, length(kernel_args)))
         Code.eval_quoted(q)
 
 		result = PolyHok.new_gnx(Nx.iota({n}, type: :f32))
@@ -547,7 +563,7 @@ defmodule Atiph do
       free_vars,
       fn {type, x} ->
         case type do
-          :var      -> {x, :free_var, :array}
+          :var      -> {x, :free_var, :unknown}
           :function -> {x, :free_var, :function}
         end
       end

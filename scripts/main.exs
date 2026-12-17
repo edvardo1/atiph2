@@ -1,6 +1,7 @@
 require PolyHok
 require Atiph
 
+
 defmodule MtxLoader do
   def load!(path) do
     [_, "matrix", "coordinate", field, symmetry] =
@@ -142,6 +143,77 @@ defmodule Main do
 	IO.puts "y = #{inspect PolyHok.get_gnx(y)}"
   end
 
+  def mandel() do
+    width = 1920
+    height = 1080
+    
+    xs = Nx.iota({width}, type: :s32) |> PolyHok.new_gnx
+    ys = Nx.iota({height}, type: :s32) |> PolyHok.new_gnx
+
+    x0 = -0.7
+    y0 = 0.0
+    view_width = 3.067
+    view_height = height / width * view_width
+    
+    xmin = x0 - view_width / 2
+    ymin = y0 - view_height / 2
+    
+    re = Atiph.block do
+      map(xs, fn x -> xmin + x * view_width / width end)
+    end
+    
+    im = Atiph.block do
+      map(ys, fn y -> ymin + y * view_height / height end)
+    end
+
+    limit = 1000
+    radius = 16.0
+    
+    escape = PolyHok.clo fn my_i ->
+      x = my_i ~>> width
+	  y = 0
+      y = my_i / width
+    
+	  fx = x * 1.0
+	  fy = y * 1.0
+
+	  cr = 1.0
+	  cy = 1.0
+
+      cr = xmin + fx * view_width / width
+      ci = ymin + fy * view_height / height
+
+      zr = 0.0
+      zi = 0.0
+      shadowed_my_i = 0
+    
+      while shadowed_my_i < limit && zr * zr + zi * zi < radius do
+        zr2 = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = zr2
+        shadowed_my_i = shadowed_my_i + 1
+      end
+    
+      shadowed_my_i
+    end
+
+    indices = Nx.iota({width * height}, type: :s32)
+               |> PolyHok.new_gnx
+    
+    pixels = Atiph.block do
+      map(indices, escape)
+    end
+
+    IO.inspect(
+      pixels
+      |> PolyHok.get_gnx()
+      |> Nx.to_flat_list()
+      |> Enum.frequencies()
+    )
+
+	save_ppm("mandelbrot.ppm", pixels |> PolyHok.get_gnx, width, height)
+  end
+
   def smvm_benchmark() do
     matrix = MtxLoader.load!("cop20k_A.mtx")
   
@@ -189,6 +261,79 @@ defmodule Main do
     IO.puts("Output size: #{Nx.size(output)}")
   end
 
+  def mandel_benchmark() do
+    width = 1920
+    height = 1080
+  
+    xs = Nx.iota({width}, type: :s32) |> PolyHok.new_gnx
+    ys = Nx.iota({height}, type: :s32) |> PolyHok.new_gnx
+  
+    x0 = -0.7
+    y0 = 0.0
+    view_width = 3.067
+    view_height = height / width * view_width
+  
+    xmin = x0 - view_width / 2
+    ymin = y0 - view_height / 2
+  
+    limit = 1000
+    radius = 16.0
+  
+    escape = PolyHok.clo fn my_i ->
+      x = my_i ~>> width
+      y = my_i / width
+  
+      fx = x * 1.0
+      fy = y * 1.0
+  
+      cr = xmin + fx * view_width / width
+      ci = ymin + fy * view_height / height
+  
+      zr = 0.0
+      zi = 0.0
+      shadowed_my_i = 0
+  
+      while shadowed_my_i < limit && zr * zr + zi * zi < radius do
+        zr2 = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = zr2
+        shadowed_my_i = shadowed_my_i + 1
+      end
+  
+      shadowed_my_i
+    end
+  
+    indices =
+      Nx.iota({width * height}, type: :s32)
+      |> PolyHok.new_gnx
+  
+    run = fn ->
+      Atiph.block do
+        map(indices, escape)
+      end
+    end
+  
+    # Warm-up
+    run.()
+  
+    repetitions = 30
+  
+    {time, result} =
+      :timer.tc(fn ->
+        Enum.reduce(1..repetitions, nil, fn _, _ ->
+          run.()
+        end)
+      end)
+  
+    pixels = PolyHok.get_gnx(result)
+  
+    IO.puts("Mandelbrot: #{width} x #{height}")
+    IO.puts("Average time: #{time / repetitions / 1000} ms")
+    IO.puts("Output size: #{Nx.size(pixels)}")
+  
+    save_ppm("mandelbrot.ppm", pixels, width, height)
+  end
+
   def main() do
     n = 256 
     cpu_t1 = Nx.iota({n})
@@ -204,10 +349,21 @@ defmodule Main do
     #  t1 |> map(t2, fn (x, y) -> x + y end)
     #end |> PolyHok.get_gnx |> IO.inspect
 
-	smvm_benchmark()
+	#smvm_benchmark()
+	mandel_benchmark()
 
+
+	#f = PolyHok.phok fn x ->
+	#  a = 0
+	#  if x < 30 do
+	#	a = x
+    #  else
+	#	a = 0 - x
+	#  end
+	#  a
+	#end
     #Atiph.block do
-    #  map(t1, t2, fn (x, y) -> x * y end) |> reduce(0, fn (x, y) -> x + y end)
+    #  map(t1, f)
     #end |> PolyHok.get_gnx |> IO.inspect
 
     #Atiph.block do
@@ -257,6 +413,24 @@ defmodule Main do
     ## global minimum
     #Atiph.block do reduce(xs, 1.0e30, fn acc, x -> min(acc, x) end) end |> PolyHok.get_gnx |> IO.inspect
 
+  end
+
+  def save_ppm(filename, pixels, width, height) do
+    pixels = Nx.to_flat_list(pixels)
+  
+    File.write!(filename, [
+      "P3\n",
+      "#{width} #{height}\n",
+      "255\n",
+      Enum.map(pixels, fn n ->
+        if n >= 1000 do
+          "0 0 0\n"
+        else
+          v = round(n / 1000 * 255)
+          "#{v} #{v} #{v}\n"
+        end
+      end)
+    ])
   end
 end
 
